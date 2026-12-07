@@ -1,6 +1,13 @@
 # Changelog
 
-All notable changes to `Create PHP Package` will be documented in this file.
+All notable changes to `WP Proxy Service` will be documented in this file.
+
+## Unreleased
+
+- Require PHP 8.3 and test against PHP 8.3 through 8.6.
+- Upgrade to Mantle 1.24 and align tooling with `create-wordpress-plugin` (PHPStan level max, Rector).
+- Pass multi-value remote headers through to the REST response.
+- Return a `rest_forbidden` error instead of a fatal when a route's permission callback is not callable.
 
 ## 0.1.0 - 202X-XX-XX
 

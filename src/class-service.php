@@ -7,7 +7,7 @@
  * @package wp-proxy-service
  */
 
-declare(strict_types = 1);
+declare(strict_types=1);
 
 namespace Alley\WP\Proxy_Service;
 
@@ -61,7 +61,7 @@ class Service {
 			return $matched;
 		}
 
-		list( $route, $handler ) = $matched;
+		$handler = $matched[1];
 
 		// Validate params.
 		$check_required = $request->has_valid_params();
@@ -101,11 +101,24 @@ class Service {
 	 *
 	 * @param WP_REST_Server  $server  Server instance.
 	 * @param WP_REST_Request $request Request used to generate the response.
-	 * @return mixed[]|WP_Error Array containing the route and handler on success, or WP_Error object on failure.
+	 * @return array{0: mixed, 1: mixed[]}|WP_Error Array containing the route and handler on success, or WP_Error object on failure.
 	 */
 	protected function match_request_to_handler( WP_REST_Server $server, WP_REST_Request $request ): array|WP_Error {
-		$method = new ReflectionMethod( $server, 'match_request_to_handler' );
-		return $method->invoke( $server, $request );
+		$matched = ( new ReflectionMethod( $server, 'match_request_to_handler' ) )->invoke( $server, $request );
+
+		if ( $matched instanceof WP_Error ) {
+			return $matched;
+		}
+
+		if ( ! is_array( $matched ) || ! isset( $matched[1] ) || ! is_array( $matched[1] ) ) {
+			return new WP_Error(
+				'rest_no_route',
+				__( 'No route was found matching the URL and request method.', 'wp-proxy-service' ),
+				[ 'status' => 404 ]
+			);
+		}
+
+		return [ $matched[0] ?? null, $matched[1] ];
 	}
 
 	/**
@@ -118,6 +131,14 @@ class Service {
 	protected function has_permission( array $handler, WP_REST_Request $request ): bool|WP_Error {
 		if ( empty( $handler['permission_callback'] ) ) {
 			return true;
+		}
+
+		if ( ! is_callable( $handler['permission_callback'] ) ) {
+			return new WP_Error(
+				'rest_forbidden',
+				__( 'Sorry, you are not allowed to do that.', 'wp-proxy-service' ),
+				[ 'status' => rest_authorization_required_code() ]
+			);
 		}
 
 		$permission = call_user_func( $handler['permission_callback'], $request );
@@ -186,7 +207,7 @@ class Service {
 		/**
 		 * Filter the request args.
 		 *
-		 * @param array $defaults The request args.
+		 * @param array{headers?: string|string[], method?: string, timeout?: float} $defaults The request args.
 		 * @param WP_REST_Request $request The request.
 		 */
 		return apply_filters( 'wp_proxy_service_request_args', $defaults, $request );
@@ -230,7 +251,7 @@ class Service {
 		/**
 		 * Filter the response before the request.
 		 *
-		 * @param null $response The response. The response is null before filters are applied.
+		 * @param mixed $response The response. Return a non-null value to short-circuit the remote request.
 		 * @param WP_REST_Request $request The request.
 		 * @param string $url The URL.
 		 */
@@ -262,21 +283,7 @@ class Service {
 			);
 		}
 
-		// Get the response body.
-		$data = wp_remote_retrieve_body( $response );
-
-		// Check if body retrieval was successful.
-		if ( null === $data ) {
-			return new WP_REST_Response(
-				[
-					'message' => 'Error getting body',
-				],
-				500
-			);
-		}
-
-		// Create a WP_REST_Response object.
-		$rest_response = new WP_REST_Response( $data );
+		$rest_response = new WP_REST_Response( wp_remote_retrieve_body( $response ) );
 
 		// Set status code from the original HTTP response.
 		$status = wp_remote_retrieve_response_code( $response );
@@ -287,8 +294,12 @@ class Service {
 
 		// Set headers.
 		$headers = wp_remote_retrieve_headers( $response );
-		foreach ( $headers as $name => $value ) {
-			$rest_response->header( $name, $value );
+		foreach ( $headers as $name => $values ) {
+			foreach ( (array) $values as $value ) {
+				if ( is_string( $name ) && is_string( $value ) ) {
+					$rest_response->header( $name, $value, false );
+				}
+			}
 		}
 		$rest_response->header( 'X-Proxied-By', 'wp-proxy-service' );
 
@@ -333,13 +344,10 @@ class Service {
 	 * @phpstan-return array{'headers': CaseInsensitiveDictionary, 'body': string, 'response': array{'code': int, 'message': string}, 'cookies': array<int, WP_Http_Cookie>, 'http_response': WP_HTTP_Requests_Response|null}|WP_Error
 	 */
 	protected function safe_wp_remote_request( string $url, array $request_args ): array|WP_Error {
-		// Ensure a max timeout is set.
-		if ( empty( $request_args['timeout'] ) ) {
-			$request_args['timeout'] = 3;
-		}
+		$timeout = $request_args['timeout'] ?? null;
 
-		// Ensure the timeout is at most 3 seconds.
-		$request_args['timeout'] = min( 3, (float) $request_args['timeout'] );
+		// Ensure the timeout is set and at most 3 seconds.
+		$request_args['timeout'] = is_numeric( $timeout ) && $timeout > 0 ? min( 3, (float) $timeout ) : 3;
 
 		return wp_remote_request( $url, $request_args );
 	}
