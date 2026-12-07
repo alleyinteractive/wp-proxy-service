@@ -1,0 +1,253 @@
+<?php
+/**
+ * WP Proxy Service Tests: Service Test
+ *
+ * @package wp-proxy-service
+ */
+
+declare(strict_types=1);
+
+namespace Alley\WP\Proxy_Service\Tests\Feature;
+
+use Alley\WP\Proxy_Service\Service;
+use Alley\WP\Proxy_Service\Tests\TestCase;
+use Closure;
+use PHPUnit\Framework\Attributes\DataProvider;
+use ReflectionMethod;
+use WP_REST_Request;
+use WP_REST_Response;
+use WP_REST_Server;
+
+/**
+ * Tests for the proxy service.
+ */
+class ServiceTest extends TestCase {
+	/**
+	 * REST namespace for the test route.
+	 */
+	protected string $namespace = 'namespace/v1';
+
+	/**
+	 * Test route.
+	 */
+	protected string $route = '/test';
+
+	/**
+	 * Register the test route before each test.
+	 */
+	protected function setUp(): void {
+		parent::setUp();
+
+		add_action( 'rest_api_init', $this->register_rest_routes( ... ) );
+	}
+
+	/**
+	 * Register the REST routes.
+	 */
+	public function register_rest_routes(): void {
+		register_rest_route(
+			$this->namespace,
+			$this->route,
+			[
+				'methods'             => WP_REST_Server::READABLE,
+				'callback'            => '__return_null',
+				'permission_callback' => '__return_true',
+			]
+		);
+	}
+
+	/**
+	 * Build a request to the test route.
+	 */
+	protected function make_request(): WP_REST_Request {
+		return new WP_REST_Request( 'GET', "/{$this->namespace}{$this->route}" );
+	}
+
+	/**
+	 * Invoke a protected method on the service.
+	 *
+	 * @param Service $service The service instance.
+	 * @param string  $method  The method name.
+	 * @param mixed   ...$args The method arguments.
+	 */
+	protected function invoke( Service $service, string $method, mixed ...$args ): mixed {
+		return ( new ReflectionMethod( $service, $method ) )->invoke( $service, ...$args );
+	}
+
+	/**
+	 * Data provider for test_dispatch.
+	 *
+	 * @return array<string, array{callable, Closure(mixed): bool}>
+	 */
+	public static function data_dispatch(): array {
+		return [
+			'should not proxy' => [
+				'__return_false',
+				fn ( $value ): bool => null === $value,
+			],
+			'should proxy'     => [
+				'__return_true',
+				fn ( $value ): bool => $value instanceof WP_REST_Response,
+			],
+		];
+	}
+
+	/**
+	 * Test the dispatch method.
+	 *
+	 * @param callable                 $should_proxy Callback for the should-proxy filter.
+	 * @param Closure(mixed): bool     $expected     Assertion callback for the result.
+	 */
+	#[DataProvider( 'data_dispatch' )]
+	public function test_dispatch( callable $should_proxy, Closure $expected ): void {
+		$this->fake_request( 'https://example.org' )->with_body( 'pear' );
+
+		$service = new Service();
+		$service->init();
+
+		add_filter( 'wp_proxy_service_should_proxy_request', $should_proxy );
+		add_filter( 'wp_proxy_service_url', fn (): string => 'https://example.org' );
+
+		$result = $service->dispatch( null, rest_get_server(), $this->make_request() );
+
+		$this->assertTrue( $expected( $result ) );
+	}
+
+	/**
+	 * Data provider for test_get_response.
+	 *
+	 * @return array<string, array{string, callable, callable, string}>
+	 */
+	public static function data_get_response(): array {
+		return [
+			'unfiltered response'              => [
+				'apple',
+				fn ( $value ) => $value,
+				fn ( $value ) => $value,
+				'apple',
+			],
+			'filtered response before request' => [
+				'grapefruit',
+				fn (): string => 'pear',
+				fn ( $value ) => $value,
+				'pear',
+			],
+			'filtered response after request'  => [
+				'orange',
+				fn ( $value ) => $value,
+				function ( array $value ): array {
+					$value['body'] = 'peach';
+					return $value;
+				},
+				'peach',
+			],
+		];
+	}
+
+	/**
+	 * Test the get_response method.
+	 *
+	 * @param string   $body                   The faked remote response body.
+	 * @param callable $filter_before_request  Callback for the before-request filter.
+	 * @param callable $filter_after_request   Callback for the after-request filter.
+	 * @param string   $expected               The expected response data.
+	 */
+	#[DataProvider( 'data_get_response' )]
+	public function test_get_response( string $body, callable $filter_before_request, callable $filter_after_request, string $expected ): void {
+		$this->fake_request( 'https://example.org' )->with_body( $body );
+
+		add_filter( 'wp_proxy_service_response_before_request', $filter_before_request );
+		add_filter( 'wp_proxy_service_response_after_request', $filter_after_request );
+
+		$result = $this->invoke( new Service(), 'get_response', $this->make_request(), 'https://example.org' );
+
+		$this->assertInstanceOf( WP_REST_Response::class, $result );
+		$this->assertSame( $expected, $result->get_data() );
+	}
+
+	/**
+	 * Test that get_response passes through the remote status and headers.
+	 */
+	public function test_get_response_passes_through_status_and_headers(): void {
+		$this->fake_request( 'https://example.org' )
+			->with_response_code( 404 )
+			->with_header( 'X-Remote', 'yes' )
+			->with_body( 'missing' );
+
+		$result = $this->invoke( new Service(), 'get_response', $this->make_request(), 'https://example.org' );
+
+		$this->assertInstanceOf( WP_REST_Response::class, $result );
+		$this->assertSame( 404, $result->get_status() );
+
+		$headers = array_change_key_case( $result->get_headers() );
+		$this->assertSame( 'yes', $headers['x-remote'] ?? null );
+		$this->assertSame( 'wp-proxy-service', $headers['x-proxied-by'] ?? null );
+	}
+
+	/**
+	 * Data provider for test_get_url.
+	 *
+	 * @return array<string, array{callable, Closure(mixed): bool}>
+	 */
+	public static function data_get_url(): array {
+		return [
+			'unfiltered url' => [
+				fn ( string $value ): string => $value,
+				fn ( $value ): bool => is_wp_error( $value ),
+			],
+			'filtered url'   => [
+				fn (): string => 'https://example.com',
+				fn ( $value ): bool => 'https://example.com' === $value,
+			],
+		];
+	}
+
+	/**
+	 * Test the get_url method.
+	 *
+	 * @param callable             $filter   Callback for the URL filter.
+	 * @param Closure(mixed): bool $expected Assertion callback for the result.
+	 */
+	#[DataProvider( 'data_get_url' )]
+	public function test_get_url( callable $filter, Closure $expected ): void {
+		add_filter( 'wp_proxy_service_url', $filter );
+
+		$result = $this->invoke( new Service(), 'get_url', $this->make_request() );
+
+		$this->assertTrue( $expected( $result ) );
+	}
+
+	/**
+	 * Data provider for test_get_request_params.
+	 *
+	 * @return array<string, array{callable, array<string, string>}>
+	 */
+	public static function data_get_request_params(): array {
+		return [
+			'unfiltered params' => [
+				fn ( array $value ): array => $value,
+				[ 'poultry' => 'chicken' ],
+			],
+			'filtered params'   => [
+				fn (): array => [ 'poultry' => 'turkey' ],
+				[ 'poultry' => 'turkey' ],
+			],
+		];
+	}
+
+	/**
+	 * Test the get_request_params method.
+	 *
+	 * @param callable              $filter   Callback for the request params filter.
+	 * @param array<string, string> $expected The expected params.
+	 */
+	#[DataProvider( 'data_get_request_params' )]
+	public function test_get_request_params( callable $filter, array $expected ): void {
+		$request = $this->make_request();
+		$request->set_param( 'poultry', 'chicken' );
+
+		add_filter( 'wp_proxy_service_request_params', $filter );
+
+		$this->assertSame( $expected, $this->invoke( new Service(), 'get_request_params', $request ) );
+	}
+}
