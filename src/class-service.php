@@ -335,6 +335,8 @@ class Service {
 		$status = wp_remote_retrieve_response_code( $response );
 		if ( ! is_int( $status ) ) {
 			$status = 200;
+		} elseif ( $status < 100 || $status > 599 ) {
+			$status = 502;
 		}
 		$rest_response->set_status( $status );
 

@@ -185,6 +185,18 @@ class ServiceTest extends TestCase {
 	}
 
 	/**
+	 * Test that get_response reports a bad gateway when the remote status is not a valid HTTP status.
+	 */
+	public function test_get_response_replaces_invalid_status(): void {
+		$this->fake_request( 'https://example.org' )->with_response_code( 999 );
+
+		$result = $this->invoke( new Service(), 'get_response', $this->make_request(), 'https://example.org' );
+
+		$this->assertInstanceOf( WP_REST_Response::class, $result );
+		$this->assertSame( 502, $result->get_status() );
+	}
+
+	/**
 	 * Data provider for test_get_url.
 	 *
 	 * @return array<string, array{callable, Closure(mixed): bool}>
