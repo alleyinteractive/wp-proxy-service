@@ -53,7 +53,7 @@ The service runs on `rest_pre_dispatch`. For a matching request, it validates an
 | --- | --- |
 | `wp_proxy_service_should_proxy_request` | Whether to proxy the request. Defaults to `false`. |
 | `wp_proxy_service_url` | The destination URL. Required. |
-| `wp_proxy_service_request_params` | The params sent as query args to the destination URL. |
+| `wp_proxy_service_request_params` | The params sent as query args to the destination URL. Keys and values are URL-encoded automatically; values the filter has already encoded are not encoded again. |
 | `wp_proxy_service_request_args` | The arguments passed to `wp_remote_request()`. |
 | `wp_proxy_service_response_before_request` | Return a non-null value to skip the remote request and respond with it instead. |
 | `wp_proxy_service_response_after_request` | The remote response before it is converted to a REST response. |

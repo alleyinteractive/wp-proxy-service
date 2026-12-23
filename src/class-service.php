@@ -182,7 +182,53 @@ class Service {
 		}
 
 		$request_params = $this->get_request_params( $request );
-		return add_query_arg( $request_params, $url );
+		return add_query_arg( $this->encode_params( $request_params, $request->get_params() ), $url );
+	}
+
+	/**
+	 * Encode the keys and values of params for use in a query string.
+	 *
+	 * Anything that differs from the request may already have been encoded by a
+	 * filter, so its existing percent-encoding and plus signs are preserved.
+	 *
+	 * @param mixed[] $params The params to encode.
+	 * @param mixed[] $raw    The unencoded params from the request.
+	 * @return mixed[] The encoded params.
+	 */
+	protected function encode_params( array $params, array $raw ): array {
+		$encoded = [];
+
+		foreach ( $params as $key => $value ) {
+			$raw_value = $raw[ $key ] ?? null;
+
+			if ( is_array( $value ) || is_object( $value ) ) {
+				$value = $this->encode_params( (array) $value, is_array( $raw_value ) ? $raw_value : [] );
+			} elseif ( is_string( $value ) ) {
+				$value = $value === $raw_value ? rawurlencode( $value ) : $this->encode_once( $value );
+			}
+
+			if ( is_string( $key ) ) {
+				$key = array_key_exists( $key, $raw ) ? rawurlencode( $key ) : $this->encode_once( $key );
+			}
+
+			$encoded[ $key ] = $value;
+		}
+
+		return $encoded;
+	}
+
+	/**
+	 * Encode a string, leaving existing percent-encoding and plus signs intact.
+	 *
+	 * @param string $value The string to encode.
+	 * @return string The encoded string.
+	 */
+	protected function encode_once( string $value ): string {
+		return (string) preg_replace_callback(
+			'/%(?![0-9A-Fa-f]{2})|[^A-Za-z0-9\-._~+%]/',
+			static fn ( array $matches ): string => rawurlencode( $matches[0] ),
+			$value
+		);
 	}
 
 	/**

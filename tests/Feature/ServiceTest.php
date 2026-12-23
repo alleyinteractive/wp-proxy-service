@@ -250,4 +250,80 @@ class ServiceTest extends TestCase {
 
 		$this->assertSame( $expected, $this->invoke( new Service(), 'get_request_params', $request ) );
 	}
+
+	/**
+	 * Data provider for test_get_url_encodes_params.
+	 *
+	 * @return array<string, array{array<mixed>, callable, string}>
+	 */
+	public static function data_get_url_encodes_params(): array {
+		$unfiltered = fn ( array $params ): array => $params;
+
+		return [
+			'reserved characters in a value' => [
+				[ 'q' => 'salt & pepper=#1' ],
+				$unfiltered,
+				'q=salt%20%26%20pepper%3D%231',
+			],
+			'percent and plus signs'         => [
+				[ 'q' => '50%25+1' ],
+				$unfiltered,
+				'q=50%2525%2B1',
+			],
+			'reserved characters in a key'   => [
+				[ 'a&b' => 'c' ],
+				$unfiltered,
+				'a%26b=c',
+			],
+			'array param'                    => [
+				[
+					'tags' => [ 'a&b', 'c' ],
+					'meta' => [ 'x&y' => [ 'z' => 'd e' ] ],
+				],
+				$unfiltered,
+				'tags%5B0%5D=a%26b&tags%5B1%5D=c&meta%5Bx%26y%5D%5Bz%5D=d%20e',
+			],
+			'non-string values'              => [
+				[
+					'page' => 2,
+					'on'   => true,
+					'off'  => false,
+					'none' => null,
+				],
+				$unfiltered,
+				'page=2&on=1',
+			],
+			'values encoded by a filter'     => [
+				[
+					'q'    => 'salt & pepper',
+					'tags' => [ 'a&b', 'c d' ],
+				],
+				fn ( array $params ): array => urlencode_deep( $params ),
+				'q=salt+%26+pepper&tags%5B0%5D=a%26b&tags%5B1%5D=c+d',
+			],
+			'raw value added by a filter'    => [
+				[ 'q' => 'salt' ],
+				fn ( array $params ): array => $params + [ 'extra' => 'a&b' ],
+				'q=salt&extra=a%26b',
+			],
+		];
+	}
+
+	/**
+	 * Test that get_url encodes the forwarded params exactly once.
+	 *
+	 * @param array<mixed> $params   The request params.
+	 * @param callable     $filter   Callback for the request params filter.
+	 * @param string       $expected The expected query string.
+	 */
+	#[DataProvider( 'data_get_url_encodes_params' )]
+	public function test_get_url_encodes_params( array $params, callable $filter, string $expected ): void {
+		$request = $this->make_request();
+		$request->set_query_params( $params );
+
+		add_filter( 'wp_proxy_service_url', fn (): string => 'https://example.com/?key=1' );
+		add_filter( 'wp_proxy_service_request_params', $filter );
+
+		$this->assertSame( "https://example.com/?key=1&{$expected}", $this->invoke( new Service(), 'get_url', $request ) );
+	}
 }
